@@ -612,8 +612,15 @@ static void rl_snapshot(struct rl_root *rt, struct rl_node *nd, struct pci_dev *
 	}
 	if (PCI_POSSIBLE_ERROR(nd->cmd) || (nd->bridge && PCI_POSSIBLE_ERROR(nd->pref[0])))
 		rl_refuse(rt, dev, -EBUSY, "config space reads all ones (powered down or gone)");
-	if (dev == vga)
-		rl_refuse(rt, dev, -EBUSY, "is the boot VGA device");
+	/*
+	 * The boot VGA device is not refused here.  Upstream refuses it because
+	 * the firmware framebuffer may live in its BARs, but when every card
+	 * sits behind one PCIe switch they all share a single root port, and
+	 * one refused card blocks the layout for all of them.  The caller
+	 * (geforce-bar1-resize) looks for a firmware framebuffer in the
+	 * device's BARs and can skip the card instead.
+	 */
+	(void)vga;
 	if (dev->is_physfn || dev->is_virtfn)
 		rl_refuse(rt, dev, -EBUSY, "has SR-IOV");
 	if (dev->hdr_type == PCI_HEADER_TYPE_CARDBUS)
