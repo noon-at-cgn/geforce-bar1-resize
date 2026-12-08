@@ -200,8 +200,10 @@ c16() {
 	card $D fail=resize latch=1; vram $D 20480
 	conf "CARDS=\"$D\""; boot
 	check "disarm failed logged" has "$CDIR/out" "$D resize failed \(Permission denied\) and disarm failed \(0x610=00001c81, 0xbbc=000ffc00\)$"
+	check "  armed at its stock BAR1: held, no driver" eq "$(ovr $D)" geforce-bar1-hold
+	check "  log: held" has "$CDIR/out" "$D armed at its stock BAR1 \(disarm failed\): driver_override geforce-bar1-hold set, reboot required$"
 }
-run_case 16-failures "0x610 write fails; resize fails (disarmed); disarm fails (logged)" c16
+run_case 16-failures "0x610 write fails; resize fails (disarmed); disarm fails (logged, card held)" c16
 
 c17() {
 	card $A fail=noresize; card $B layout=plain rbbc=000ffc00 fail=noresize; vram $A 20480; vram $B 20480

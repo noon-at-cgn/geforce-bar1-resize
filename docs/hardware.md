@@ -11,6 +11,15 @@ rows of this table.
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | RTX 3080 20GB (memory-modded), 2 cards | `10de:2206/10de:146d` | 94.02.27.00.14 | 20480 MiB | `0x610` | 9 | 32768 MiB | 615.71.09 | Linux 7.x | direct | yes (one card) | verified | none | 2026-10 |
 | RTX 3080 20GB (memory-modded), 2 cards, NVIDIA vGPU-KVM host with 4 SR-IOV VFs per card | `10de:2206/10de:146d` | 94.02.27.00.14 | 20480 MiB | `0x610` | 9 | 32768 MiB | 580.159.01 | Linux 7.0 | direct | yes (one card) | verified | none | 2026-11 |
+| RTX 3080 20GB (memory-modded), 2 cards, Proxmox VE 9.2 host (also through LXC), Threadripper 1920X / X399, with the predecessor 3080-20gb-rebar | `10de:2206/10de:146d` | 94.02.27.00.14 | 20480 MiB | `0x610` | 9 | 32768 MiB | 610.57.04, 615.71.09 (proprietary, then open) | Linux 6.14 | direct | yes (one card) | verified | [#1](https://github.com/noon-at-cgn/geforce-bar1-resize/issues/1) | 2026-10 |
+| RTX 3080 20GB (memory-modded), 9 cards behind two PLX `10b5:9797` switches, Supermicro SYS-4028GR-TRT2 (Xeon E5 v4), layout module | `10de:2206/10de:146d` | 94.02.27.00.14 | 20480 MiB | `0x610` | 9 | 32768 MiB | 615.71.09 | Linux 6.17 | switch | no | reported | [#3](https://github.com/noon-at-cgn/geforce-bar1-resize/issues/3) | 2026-11 |
+| RTX 3080 20GB (memory-modded), 1 card on a CPU root port of the same host | `10de:2206/10de:146d` | 94.02.27.00.14 | 20480 MiB | `0x610` | 9 | 32768 MiB | 615.71.09 | Linux 6.17 | direct | no | reported | [#3](https://github.com/noon-at-cgn/geforce-bar1-resize/issues/3) | 2026-11 |
+| RTX 3090 24GB (Gigabyte), behind a PLX `10b5:9797` switch of the same host, layout module | `10de:2204/1458:403b` | 94.02.26.08.1c | 24576 MiB | `0x610` | 9 | 32768 MiB | 615.71.09 | Linux 6.17 | switch | no | reported | [#3](https://github.com/noon-at-cgn/geforce-bar1-resize/issues/3) | 2026-11 |
+| GTX 1650 4GB (TU106, MSI), Gigabyte H310M S2H 2.0, the console card | `10de:1f0a/1462:8121` | 90.06.6f.00.13 | 4096 MiB | `0x610` | 6 | 4096 MiB | 620.70.06 | Linux 7.3 | direct | yes | verified | [#5](https://github.com/noon-at-cgn/geforce-bar1-resize/issues/5) | 2026-11 |
+| RTX 3080 12GB (Zotac), MSI B550 with Re-Size BAR Support off (the card boots at 256 MB), behind the chipset, the console card; a Tesla V100 beside it | `10de:220a/19da:b612` | 94.02.85.00.ba | 12288 MiB | resize | 8 | 16384 MiB | 580.178.04 (closed) | Linux 7.0 | switch (chipset) | yes | verified | none (the maintainers' test rig) | 2026-11 |
+| The same card with `route=0x610` | `10de:220a/19da:b612` | 94.02.85.00.ba | 12288 MiB | `0x610` | 8 | 16384 MiB | 580.178.04 (closed) | Linux 7.0 | switch (chipset) | yes | verified | none (the maintainers' test rig) | 2026-11 |
+| RTX 4080 SUPER 16GB (Zotac), MSI B650M with Re-Size BAR Support off (the card boots at 256 MB), on a CPU root port, the console card: the first Ada card | `10de:2702/19da:4702` | 95.03.44.00.dd | 16376 MiB | resize | 8 | 16384 MiB | 615.71.09 (open) | Linux 7.0 | direct | yes | verified | none (a maintainer's machine; `0x610` by hand below) | 2026-11 |
+| Quadro RTX 4000 8GB (TU104GL, Dell), Dell PowerEdge R730 (Xeon E5-2699 v3), on a CPU root port, normally vfio-bound for passthrough: the first Quadro | `10de:1eb1/1028:12a0` | 90.04.62.00.05 | 8192 MiB | `0x610` | 7 | 8192 MiB | 615.71.09 (open) | Linux 7.0 (Proxmox VE) | direct | no | reported | [#7](https://github.com/noon-at-cgn/geforce-bar1-resize/issues/7) | 2026-12 |
 
 Every other card is untested: the service enlarges it when the structural checks pass, and logs it as `(untested)`.
 A card with no route to its full VRAM size (no GA102-style `0x610` block, for example a Blackwell-like layout, and a
@@ -39,22 +48,54 @@ drivers, see [driver-option.md](driver-option.md#static-bar1-on-a-card-whose-bar
 
 Test commands: `results/README.md`.
 
+## Ada: `0x610` on an RTX 4080 SUPER (AD103)
+
+The first Ada card: an RTX 4080 SUPER 16GB (Zotac, `10de:2702/19da:4702`, vBIOS 95.03.44.00.dd) on a CPU root port of
+an MSI B650M board, the console card, open driver 615.71.09, Linux 7.0. Its vBIOS lists BAR1 up to 16 GB, so the
+service takes the plain resize: verified at boot with Re-Size BAR Support off (256 → 16384 MiB, its row in the table above).
+
+The `0x610` route was then run by hand on the same boot, not at boot: `geforce-bar1-resize boot --card <BDF>` with the
+driver unloaded and the card's HDMI audio function unbound, BAR1 first set back to 256 MB
+(`echo 8 > resource1_resize`), and a config entry `route=0x610 size=16G`, `32G` or `64G`.
+
+| `size=` | VAL | `0x610` | `0xbbc` (sizes listed) | BAR1 | nvidia-smi BAR1 Total |
+|---|---|---|---|---|---|
+| stock | | `00001001` | `0007fc00` (to 16 GB) | 256 MiB | |
+| `16G` | 8 | `00001c01` | `0007fc00` (to 16 GB) | 16384 MiB | 16384 MiB |
+| `32G` | 9 | `00001c81` | `000ffc00` (to 32 GB) | 32768 MiB | 32768 MiB |
+| `64G` | 10 | `00001d01` | `001ffc00` (to 64 GB) | 65536 MiB | 65536 MiB |
+
+- The structural checks S1-S6 pass, with the stock values of GA102 (`0x60c` `00001801`, `0x610` `00001001`).
+- The override widens the capability past what the vBIOS lists (32 and 64 GB): on AD103 the write from the host
+  takes effect. The tool logged `armed and resized to ...` each time.
+- Writing the stock `00001001` back (driver unbound, BAR1 at a size the vBIOS lists) returned `0xbbc` to `0007fc00`.
+- In every state the driver started (no `RmInitAdapter failed`), 0 Xid, 0 AER.
+- Pattern test through the BAR1-backed Vulkan memory type (`verify/vk_bar_verify.py --reserve-mib 0`), 0 mismatched
+  words in each run: at 16 GiB, 15959 MiB mapped and checked (about 97 % of 16376 MiB), the same with
+  `RMForceStaticBar1=0`; at 64 GiB with the driver's default setting, 8149 MiB (about half, as on the 3080 20GB at
+  32 GiB).
+
 ## What only real hardware can show
 
 Emulated hardware covers the script's decisions, the verification and restore paths and the layout module
 ([testing.md](testing.md)), but not:
 
-- whether `0x610` latches and widens the capability on each family (Turing, GA103-GA107, Ada, A-series);
+- whether `0x610` latches and widens the capability on each family (Turing: confirmed on a TU106, [#5](https://github.com/noon-at-cgn/geforce-bar1-resize/issues/5); Ada:
+  confirmed on an AD103 by hand, [above](#ada-0x610-on-an-rtx-4080-super-ad103); GA103-GA107, AD102 and the other Ada
+  chips, A-series still open);
 - that BAR1 decode follows the new size, and that the driver initialises with a large BAR1 on that family, with and
   without `RMForceStaticBar1=0`;
 - the console handover to `nvidia-drm` on a real GOP framebuffer, and int10h/CSM behaviour on unload;
-- real PCIe switches, firmware e820 reservations and 64-bit MMIO limits, and a device reset followed by `repair`.
+- real PCIe switches (one report so far: two PLX switches, ten cards, [#3](https://github.com/noon-at-cgn/geforce-bar1-resize/issues/3)), firmware e820 reservations and
+  64-bit MMIO limits, and a device reset followed by `repair`.
 
 ## Help wanted: RTX 4090 / 4090D 48GB (64 GiB BAR1)
 
 The memory-modded 48GB 4090 and 4090D cap BAR1 at 32 GiB, less than their VRAM. Their vBIOS uses the same `0x610`
 register as the 3080, and NVIDIA's own 48GB AD102 cards (L40S, RTX 6000 Ada) ship with 64 GiB. Whether AD102 accepts
-the write from the host is untested. If the driver has seen the card once (or `size=64G` is set for it),
+the write from the host is untested. On an AD103 (RTX 4080 SUPER) it does: `VAL=10` gave exactly the values
+below (`00001d01`, `001ffc00`), a 64 GiB BAR1, and the driver started on it
+([Ada](#ada-0x610-on-an-rtx-4080-super-ad103)). If the driver has seen the card once (or `size=64G` is set for it),
 `geforce-bar1-resize` plans `0x610 VAL=10` and a 64 GiB BAR1 for it; `sudo geforce-bar1-resize check --report` shows
 the plan without writing anything.
 

@@ -42,7 +42,7 @@ Two RTX 3080 20GB cards (`10de:2206/10de:146d`), each directly on a CPU root por
   address; an injected fault was rolled back byte for byte (4096 bytes of config space for the root port, the GPU and
   the audio function, the kernel's resources and `/proc/iomem`); the real run then placed BAR1 at exactly the
   predicted address. PCIe switches themselves are still untested on real hardware.
-- **P2P** with the [geforce-dynbar1-p2p](https://github.com/noon-at-cgn/geforce-dynbar1-p2p) driver on both 32 GiB
+- **P2P** with the [geforce-dynbar1-p2p](https://github.com/Cinderella-Man/geforce-dynbar1-p2p) driver on both 32 GiB
   cards: the integrity test passes (264 cases, 1.4 TiB copied, about 10.3 GB/s each way).
 
 Not covered on real hardware: a real PCIe switch and chips other than GA102.
@@ -66,9 +66,9 @@ Not covered on real hardware: a real PCIe switch and chips other than GA102.
 `/sys/bus/pci/devices` tree, a fake `setpci` that keeps config registers in files, and a small `LD_PRELOAD` shim for
 the sysfs behaviour a plain file cannot imitate (resize errors, `drivers_probe`, pending resizes). The scripts run as
 copies in which only `/sys/` and `/proc/iomem` point into the fake tree; no GPU, kernel module or real sysfs file is
-touched. The 100 cases cover discovery, the structural checks, labels, sizing, every route including best effort, the
+touched. The 106 cases cover discovery, the structural checks, labels, sizing, every route including best effort, the
 dry run, the VRAM record, config precedence and the old `REBAR_*` keys, the driver option per route, the static BAR1
-warnings, the console rules, the layout batches and driver hold (with a stand-in `modprobe`), `repair`, `check`,
+and forced-P2P warnings (with the global registry keys), the console rules, the layout batches and driver hold (with a stand-in `modprobe`), `repair`, `check`,
 install, uninstall (including the driver keys it keeps), the refusal to run without root, the migration from
 3080-20gb-rebar (also interrupted at every step), and the P2P companion's view of the driver option file.
 

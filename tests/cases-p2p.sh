@@ -3,10 +3,10 @@
 # geforce-dynbar1-p2p (formerly 3080-20g-p2p) contract cases for tests/run.sh (sourced): per_device_configured/card_ok
 # (contrib/3080-20g/common.sh) read our option file through the `modprobe -c` stand-in, which lists every modprobe.d
 # file of $ROOT in kmod's order (by file name); common.sh takes the last per-device line.
-# The published repository is cloned into $WORK once, under its current name or its former one (P2P_TREE: use an
-# existing checkout instead). Without git or network access these cases are skipped, with a note.
+# The published repository (the Cinderella-Man fork) is cloned into $WORK once (P2P_TREE: use an existing checkout
+# instead). Without git or network access these cases are skipped, with a note.
 
-P2P_URLS="https://github.com/noon-at-cgn/geforce-dynbar1-p2p https://github.com/noon-at-cgn/3080-20g-p2p"
+P2P_URLS="https://github.com/Cinderella-Man/geforce-dynbar1-p2p"
 P2P_STATE="" # "", ok or the reason the cases are skipped
 p2p_tree() { # sets P2P_TREE; returns 1 (and sets SKIP) when there is none
 	local u

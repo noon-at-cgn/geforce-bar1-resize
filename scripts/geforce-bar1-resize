@@ -34,8 +34,8 @@
 #           still backs off to stock)
 #   skip    anything else, with the reason
 # Every write is verified; a card that cannot be resized is disarmed to the 0x610 value it had before the run
-# (back_off), a card whose BARs disagree with the kernel after a failed resize gets driver_override
-# geforce-bar1-hold (reboot required). Behind a PCIe switch the plain resize fails (ENOSPC, or ENOENT on 6.14-era
+# (back_off), a card whose BARs disagree with the kernel after a failed resize, or that stays armed at its stock BAR1
+# because the disarm failed, gets driver_override geforce-bar1-hold (reboot required). Behind a PCIe switch the plain resize fails (ENOSPC, or ENOENT on 6.14-era
 # kernels); with LAYOUT=auto those cards go to the gbr_layout kernel module, in batches of one size index and at
 # most 4 root ports, while every unbound function below those root ports is held (driver_override
 # geforce-bar1-hold), and every card is resolved before the hold is released.
@@ -51,6 +51,7 @@ STATE_DIR=${GBR_STATE_DIR:-$R/etc/geforce-bar1-resize}
 VRAM_FILE=$STATE_DIR/vram
 RUN_DIR=${GBR_RUN_DIR:-/run/geforce-bar1-resize}
 MODPROBE_DIR=${GBR_MODPROBE_DIR:-$R/etc/modprobe.d}
+CMDLINE=${GBR_CMDLINE:-/proc/cmdline}
 OPT_FILE=$MODPROBE_DIR/zz-geforce-bar1-resize.conf
 OLD_OPT_FILE=$MODPROBE_DIR/zz-nvidia-static-bar1.conf
 # install.sh migration: the old option file's groups, read from its copy after the file was moved away
@@ -66,6 +67,12 @@ VERIFIED_DRIVER=615.71.09
 # ids route n driver status
 LABELS=(
 	"10de:2206/10de:146d 0x610 9 615.71.09 verified"
+	"10de:1f0a/1462:8121 0x610 6 620.70.06 verified"
+	"10de:2204/1458:403b 0x610 9 615.71.09 reported"
+	"10de:1eb1/1028:12a0 0x610 7 615.71.09 reported"
+	"10de:220a/19da:b612 resize 8 580.178.04 verified"
+	"10de:220a/19da:b612 0x610 8 580.178.04 verified"
+	"10de:2702/19da:4702 resize 8 615.71.09 verified"
 )
 
 usage() { sed -n '2,/^[^#]/{/^#/s/^# \{0,1\}//p}' "$0" | sed 1d; exit "${1:-0}"; }
@@ -587,6 +594,8 @@ back_off() { # BDF restore reason
 		log "$1 $3; disarmed, skip resize"
 	else
 		log "$1 $3, and disarm failed ($(disarm_failed "$1"))"
+		hold_card "$1" "$DISARM_FAILED_WHY"
+		RESULT[$1]=unknown
 	fi
 }
 # Some kernels (seen on Ubuntu 6.8) do not rewrite the BARs when a resize fails: BAR1's register keeps the address
@@ -628,15 +637,17 @@ check_bars() { # BDF sysfs-dir
 	done
 	return $bad
 }
-# A card whose BARs disagree with the kernel must not get a driver: hold it until a reboot (config space is volatile).
-hold_card() { # BDF
-	local fn=$SYSPCI/$1 ovr
+# A card whose BARs disagree with the kernel, or that stays armed at its stock BAR1 because the disarm failed, must not
+# get a driver: hold it until a reboot (config space is volatile).
+DISARM_FAILED_WHY="armed at its stock BAR1 (disarm failed)"
+hold_card() { # BDF [why]
+	local fn=$SYSPCI/$1 ovr why=${2:-BAR registers disagree with the kernel}
 	ovr=$(rd "$fn/driver_override")
 	if [ ! -e "$fn/driver" ] && { [ -z "$ovr" ] || [ "$ovr" = "(null)" ]; } &&
 		echo "$HOLD_VALUE" 2>/dev/null >"$fn/driver_override"; then
-		log "$1 BAR registers disagree with the kernel: driver_override $HOLD_VALUE set, reboot required"
+		log "$1 $why: driver_override $HOLD_VALUE set, reboot required"
 	else
-		log "$1 BAR registers disagree with the kernel and its driver_override could not be held"
+		log "$1 $why and its driver_override could not be held"
 		log "$1 do not load a driver for it, reboot"
 	fi
 }
@@ -785,6 +796,8 @@ run_card() {
 		log "$bdf resize failed ($e, see dmesg); disarmed, left at stock $(mib "$len") MiB"
 	else
 		log "$bdf resize failed ($e) and disarm failed ($(disarm_failed "$bdf"))"
+		hold_card "$bdf" "$DISARM_FAILED_WHY"
+		RESULT[$bdf]=unknown
 	fi
 }
 
@@ -846,12 +859,12 @@ hold() {
 	done
 	[ ${#HELD[@]} = 0 ] || log "driver hold (driver_override $HOLD_VALUE) on ${HELD[*]##*/}"
 }
-release() { # [root port dirs]: functions below those keep the hold (their state is unknown)
+release() { # [root port or function dirs]: those functions, and the functions below them, keep the hold (their state is unknown)
 	local f r keep held_on=() released=()
 	[ ${#HELD[@]} -gt 0 ] || return 0
 	for f in "${HELD[@]}"; do
 		keep=0
-		for r; do [[ $f != "$r"/* ]] || keep=1; done
+		for r; do [[ $f != "$r" && $f != "$r"/* ]] || keep=1; done
 		if [ "$keep" = 1 ]; then held_on+=("$f"); continue; fi
 		printf '\n' 2>/dev/null >"$f/driver_override"
 		echo "${f##*/}" 2>/dev/null >/sys/bus/pci/drivers_probe
@@ -904,7 +917,8 @@ run_module() {
 }
 declare -A CARD_KH
 layout_phase() {
-	local i bdf root keep_hold="" kh dev len bad_roots=" "
+	local i bdf root keep_hold="" kh dev len bad_roots=" " f
+	local -a keep_fns=() # cards left armed at their stock BAR1 (disarm failed): they keep the hold
 	make_batches "${LAYOUT_BDFS[@]}"
 	# keep_hold: "rollback-failed" (decode left off below a root port) or "unknown" (modprobe failed without saying
 	# why and the module's result is not in the kernel log, e.g. modprobe was killed): no 0x610 write and no driver
@@ -984,13 +998,20 @@ layout_phase() {
 			fi
 		else
 			log "$bdf layout did not resize BAR1 and disarm failed ($(disarm_failed "$bdf"))"
+			RESULT[$bdf]=unknown f=$(readlink -f "$dev")
+			if [[ " ${HELD[*]} " == *" $f "* ]]; then
+				keep_fns+=("$f")
+				log "$bdf $DISARM_FAILED_WHY: its driver hold stays, reboot required"
+			else
+				hold_card "$bdf" "$DISARM_FAILED_WHY"
+			fi
 		fi
 	done
 	# Then the driver hold: kept below the root ports of a failed batch, released everywhere else.
-	if [ -n "${CARD_KH[*]}" ]; then
+	if [ -n "${CARD_KH[*]}" ] || [ ${#keep_fns[@]} -gt 0 ]; then
 		local -a bad
 		read -r -a bad <<<"$bad_roots"
-		release "${bad[@]}"
+		release "${bad[@]}" "${keep_fns[@]}"
 		log "driver hold kept on ${HELD[*]##*/}; to release the hold by hand after checking the cards (or reboot):"
 		log "  echo > /sys/bus/pci/devices/<fn>/driver_override; echo <fn> > /sys/bus/pci/drivers_probe (each held function)"
 	else
@@ -1061,7 +1082,7 @@ cmd_boot() {
 		[ "$rt" != none ] || { xve_check "$bdf" >/dev/null 2>&1; S_610_OF[$bdf]=$S_610; [ -n "$S_610" ] && [ $(((0x$S_610 >> 11) & 1)) = 1 ] && lr=0x610; }
 		[ -z "${R_HEAD[$bdf]}" ] || log "$bdf ${P_IDS[$bdf]} ($(label "$bdf" "$lr" "${R_N[$bdf]}")) ${R_HEAD[$bdf]}"
 		card_cfg "$bdf" "${P_IDS[$bdf]}"
-		static_bar1_hint "$bdf" "$(card_keys "$bdf")" "$(bar1_after "$bdf")"
+		static_bar1_hint "$bdf" "$(global_keys)$(card_keys "$bdf")" "$(bar1_after "$bdf")"
 		[ -z "$W1" ] || { log "$bdf warning: $W1"; log "$bdf $W2"; }
 		if [ "$dry" = 1 ]; then dry_card "$bdf"; else run_card "$bdf"; fi
 		[ -n "${RESULT[$bdf]:-}" ] || RESULT[$bdf]=stock
@@ -1089,7 +1110,9 @@ topology() { # BDF: path from the root port; sets SWITCH (yes/no)
 	while [[ $rest == */* ]]; do
 		comp=${rest%%/*} rest=${rest#*/} cur=$cur/$comp n=$((n + 1))
 		win="no prefetchable window"
-		if read -r s e f < <(sed -n 16p "$cur/resource" 2>/dev/null) && [ $((f & 0x200)) != 0 ] && [ $((e)) -gt $((s)) ]; then
+		# the bridge's prefetchable window is the second-to-last line (PCI_NUM_RESOURCES - 2): line 16 with
+		# CONFIG_PCI_IOV, line 10 without
+		if read -r s e f < <(tail -n 2 "$cur/resource" 2>/dev/null | head -n 1) && [ $((f & 0x200)) != 0 ] && [ $((e)) -gt $((s)) ]; then
 			win="prefetchable window $s..$e ($(((e - s + 1) >> 20)) MiB, $([ $((f & 0x100000)) != 0 ] && echo 64-bit || echo 32-bit))"
 		fi
 		vd="$(rd "$cur/vendor"):$(rd "$cur/device")"
@@ -1098,6 +1121,10 @@ topology() { # BDF: path from the root port; sets SWITCH (yes/no)
 	[ "$n" -gt 1 ] && SWITCH=yes
 	[ "$n" -gt 0 ] || echo "  path    on a root bus, no root port above it"
 	echo "  switch  behind a PCIe switch: $SWITCH"
+	# bound functions below the root port matter only to the layout module: for a card behind a switch that still
+	# needs a resize, with LAYOUT not off (otherwise every bound function of the root port was listed for every card)
+	[ "$SWITCH" = yes ] && [ "${R_LAYOUT[$1]:-off}" != off ] || return 0
+	case ${R_ROUTE[$1]:-} in none | skip) return 0 ;; esac
 	local root f
 	root=$(root_of "$1")
 	[ -n "$root" ] || return 0
@@ -1121,7 +1148,7 @@ driver_version() {
 	if [[ $v =~ ^[0-9]+(\.[0-9]+)+$ ]]; then echo "$v"; fi # nvidia-smi prints its error text on stdout when no driver is loaded
 }
 cmd_check() {
-	local plan_=0 report=0 bdf fail=0 l rt lr s fb rows=() args=() m dv
+	local plan_=0 report=0 bdf fail=0 l rt lr s fb rows=() args=() m dv rv
 	while [ $# -gt 0 ]; do
 		case $1 in
 			--vram) [ $# -ge 2 ] || { echo "check: --vram needs a value" >&2; exit 2; }
@@ -1183,21 +1210,26 @@ cmd_check() {
 			0x610) echo "  PLAN    arm 0x610 VAL=$VAL, resize to $SIZE_TXT${R_WHY[$bdf]:+ (${R_WHY[$bdf]})}" ;;
 			skip) echo "  PLAN    skip: ${R_WHY[$bdf]}"; [ -z "${R_WHY2[$bdf]}" ] || echo "  note    ${R_WHY2[$bdf]}"; fail=1 ;;
 		esac
-		case ${R_DOPT[$bdf]}/$rt in
+		# by $lr: an armed card at its target size (route none) gets RMForceStaticBar1=0 as on the 0x610 route
+		case ${R_DOPT[$bdf]}/$lr in
 			*/skip) ;;
 			off/*) echo "  driver  no RMForceStaticBar1=0 (driver_option=off)" ;;
 			*/0x610) echo "  driver  RMForceStaticBar1=0 (0x610 route; docs/driver-option.md)" ;;
 			on/resize | on/none) echo "  driver  RMForceStaticBar1=0 (driver_option=on)" ;;
 			auto/resize) echo "  driver  static BAR1 kept, no RMForceStaticBar1=0 (resize only; driver_option=on adds it)" ;;
 		esac
-		static_bar1_hint "$bdf" "$(card_keys "$bdf")" "$(bar1_after "$bdf")"
-		[ -z "$W1" ] || printf '  warning %s\n  note    %s\n' "$W1" "$W2"
+		static_bar1_hint "$bdf" "$(global_keys)$(card_keys "$bdf")" "$(bar1_after "$bdf")"
+		[ -z "$W1" ] || { printf '  warning %s\n  note    %s\n' "$W1" "$W2"; rsvd_note "$bdf" "$(global_keys)$(card_keys "$bdf")"; }
 		if [ "$SWITCH" = yes ] && [ "$rt" != none ] && [ "$rt" != skip ]; then
 			echo "  note    behind a PCIe switch: the plain resize usually fails with ENOSPC there"
 			echo "  note    LAYOUT=auto (install.sh --layout auto --layout-module) hands it to the layout module (experimental)"
 		fi
 		if [ "$report" = 1 ]; then
-			rows+=("| $( { "$NVSMI" -i "$bdf" --query-gpu=name --format=csv,noheader 2>/dev/null || true; } | head -n 1) | ${P_IDS[$bdf]} | $(vbios_of "$bdf") | ${Z_MIB:-?} MiB | $lr | ${R_N[$bdf]:-?} | $(mib "${P_LEN[$bdf]}") MiB | ${dv:-?} | $(uname -r) | $([ "$SWITCH" = yes ] && echo switch || echo direct) | $(is_console "$bdf" && echo yes || echo no) | <outcome> | <issue> | $(date +%F) |")
+			# VRAM: as sized, else (a size from the config) the record for this card, else nvidia-smi
+			rv=$Z_MIB
+			[ -n "$rv" ] || { [ -n "${REC_MIB[$bdf]+x}" ] && [ "${REC_IDS[$bdf]}" = "${P_IDS[$bdf]}" ] && rv=${REC_MIB[$bdf]}; }
+			[ -n "$rv" ] || rv=$( { "$NVSMI" -i "$bdf" --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null || true; } | head -n 1 | tr -cd '0-9')
+			rows+=("| $( { "$NVSMI" -i "$bdf" --query-gpu=name --format=csv,noheader 2>/dev/null || true; } | head -n 1) | ${P_IDS[$bdf]} | $(vbios_of "$bdf") | ${rv:-?} MiB | $lr | ${R_N[$bdf]:-?} | $(mib "${P_LEN[$bdf]}") MiB | ${dv:-?} | $(uname -r) | $([ "$SWITCH" = yes ] && echo switch || echo direct) | $(is_console "$bdf" && echo yes || echo no) | <outcome> | <issue> | $(date +%F) |")
 		fi
 	done
 	if [ "$plan_" = 1 ]; then
@@ -1371,24 +1403,37 @@ add_keys() { # BDF "K=V;K=V;" [config]
 zeros() { local s=";$1" c=0; while [[ $s == *";RMForceStaticBar1=0;"* ]]; do s=${s/;RMForceStaticBar1=0;/;}; c=$((c + 1)); done; echo "$c"; }
 # per-device groups of the NVreg_RegistryDwordsPerDevice lines (not commented out) of a file: "bdf keys" lines
 groups_of() {
-	local f=$1 val t bdf="" keys=""
-	local -a toks
+	local f=$1 val
 	while IFS= read -r val; do
 		val=${val#*NVreg_RegistryDwordsPerDevice=}
 		if [[ $val == \"* ]]; then val=${val#\"} val=${val%%\"*}; else val=${val%%[[:space:]]*}; fi
-		IFS=';' read -r -a toks <<<"$val"
-		bdf="" keys=""
-		for t in "${toks[@]}"; do
-			t=${t//[[:space:]]/}
-			if [[ ${t,,} == pci=* ]]; then
-				[ -z "$bdf" ] || echo "$bdf $keys"
-				bdf=$(norm_bdf "${t#*=}") keys=""
-			elif [ -n "$t" ]; then
-				keys+="$t;"
-			fi
-		done
-		[ -z "$bdf" ] || echo "$bdf $keys"
+		groups_of_value "$val"
 	done < <(grep -E '^[[:space:]]*options[[:space:]]+nvidia[[:space:]].*NVreg_RegistryDwordsPerDevice=' "$f" 2>/dev/null)
+}
+# groups_of_value "pci=...;K=V;...": one "BDF keys" line per group
+groups_of_value() {
+	local t bdf="" keys=""
+	local -a toks
+	IFS=';' read -r -a toks <<<"$1"
+	for t in "${toks[@]}"; do
+		t=${t//[[:space:]]/}
+		if [[ ${t,,} == pci=* ]]; then
+			[ -z "$bdf" ] || echo "$bdf $keys"
+			bdf=$(norm_bdf "${t#*=}") keys=""
+		elif [ -n "$t" ]; then
+			keys+="$t;"
+		fi
+	done
+	[ -z "$bdf" ] || echo "$bdf $keys"
+}
+# cmdline_param NAME: the value of nvidia.NAME on the kernel command line (the last one), exit 1 when it is not there.
+# modprobe passes the command line's module options after those of modprobe.d, so for the nvidia module they win.
+cmdline_param() {
+	local v
+	v=$(grep -oE "(^|[[:space:]])\"?nvidia\.$1=(\"[^\"]*\"|[^[:space:]\"]*)" "$CMDLINE" 2>/dev/null | tail -n 1) || return 1
+	[ -n "$v" ] || return 1
+	v=${v#*"nvidia.$1="} v=${v#\"} v=${v%\"}
+	echo "$v"
 }
 modprobe_dirs() {
 	if [ -n "${GBR_MODPROBE_DIR:-}" ]; then echo "$MODPROBE_DIR"; return; fi
@@ -1411,7 +1456,43 @@ card_keys() { # BDF
 			while read -r b k; do [ "$b" != "$1" ] || out+=$k; done < <(groups_of "$f")
 		done
 	done < <(modprobe_dirs)
+	# on the kernel command line the per-device string replaces the option files' (modprobe passes it last)
+	if k=$(cmdline_param NVreg_RegistryDwordsPerDevice); then
+		out=""
+		while read -r b f; do [ "$b" != "$1" ] || out+=$f; done < <(groups_of_value "$k")
+		echo "$out"; return
+	fi
 	echo "$out$C_KEYS"
+}
+# the global keys the driver gets ("K=V;...;"): the last NVreg_RegistryDwords value of the modprobe.d lines, in the same
+# file order as card_keys (one string per module load, so a later line replaces an earlier one). The driver looks a key
+# up in the card's own keys first, then in these (regFindRegistryEntry), so "$(global_keys)$(card_keys BDF)" read with
+# key_last gives the value the driver uses. nvidia.NVreg_RegistryDwords on the kernel command line replaces them.
+global_keys() {
+	local d f val out=""
+	while IFS= read -r d; do
+		for f in "$d"/*.conf; do
+			[ -e "$f" ] || continue
+			while IFS= read -r val; do
+				val=${val#*NVreg_RegistryDwords=}
+				if [[ $val == \"* ]]; then val=${val#\"} val=${val%%\"*}; else val=${val%%[[:space:]]*}; fi
+				val=${val//[[:space:]]/} out=""
+				[ -z "$val" ] || out="${val%;};"
+			done < <(grep -E '^[[:space:]]*options[[:space:]]+nvidia[[:space:]].*NVreg_RegistryDwords=' "$f" 2>/dev/null)
+		done
+	done < <(modprobe_dirs)
+	# the kernel command line's value replaces the option files' (modprobe passes it last)
+	if val=$(cmdline_param NVreg_RegistryDwords); then out=$val; [ -z "$out" ] || out="${out%;};"; fi
+	echo "$out"
+}
+# GeForce Blackwell (GB202, GB203, GB206, GB207, GB205: the device-ID blocks geforce-dynbar1-p2p's contrib/chips.sh
+# uses), whose BAR1 P2P in NVIDIA's own driver runs through static BAR1
+is_gb20x() { # vvvv:dddd/ssss:ssss
+	local d
+	[[ $1 =~ ^10de:([0-9a-f]{4}) ]] || return 1
+	d=$((16#${BASH_REMATCH[1]}))
+	{ [ "$d" -ge $((0x2b80)) ] && [ "$d" -lt $((0x2c80)) ]; } || { [ "$d" -ge $((0x2d00)) ] && [ "$d" -lt $((0x2e00)) ]; } ||
+		{ [ "$d" -ge $((0x2f00)) ] && [ "$d" -lt $((0x2f80)) ]; }
 }
 key_last() { # "K=V;..." KEY -> the last value of KEY (the one the driver uses), or nothing
 	local t v=""
@@ -1444,16 +1525,35 @@ next_driver() { # BDF
 # which grows the reserve and so shrinks the mapping. The driver places the static mapping at 512 MiB and checks only
 # that its size fits in BAR1; from driver 610 it reserves less VRAM, so with BAR1 < VRAM + 512 MiB the mapping can run
 # past the end of BAR1. With BAR1 < VRAM it fails on every driver version: remove the key (docs/driver-option.md).
-# Sets W1 and W2, empty when there is nothing to say; at most once per card and run.
+# The other way round, on GeForce Blackwell with BAR1 < VRAM + 512 MiB: P2P forced (ForceP2P not 0) without static
+# BAR1. The driver then reports P2P (topo OK, cudaDeviceCanAccessPeer 1) while every copy loses its data, without an
+# error (docs/driver-option.md); that hint names the fix, or says to leave ForceP2P off when BAR1 < VRAM.
+# keys: the global keys, then the card's (global_keys, card_keys). Sets W1 and W2, empty when there is nothing to say;
+# at most once per card and run.
 SB_DONE=" "
 static_bar1_hint() { # BDF keys BAR1-MiB
 	local bdf=$1 vram drv
 	W1="" W2=""
-	[[ $SB_DONE != *" $bdf "* ]] && [ "$(dword "$(key_last "$2" RMForceStaticBar1)")" = 1 ] || return 0
-	[ "$(dword "$(key_last "$2" RMIncreaseRsvdMemorySizeMB)")" = 0 ] || return 0
+	[[ $SB_DONE != *" $bdf "* ]] || return 0
+	if [ "$(dword "$(key_last "$2" RMForceStaticBar1)")" != 1 ]; then
+		[ "$(dword "$(key_last "$2" ForceP2P)")" != 0 ] && is_gb20x "${P_IDS[$bdf]:-}" || return 0
+	else
+		[ "$(dword "$(key_last "$2" RMIncreaseRsvdMemorySizeMB)")" = 0 ] || return 0
+	fi
 	if [ -n "$VRAM_ARG" ]; then vram=$VRAM_ARG
 	elif [ -n "${REC_MIB[$bdf]+x}" ] && [ "${REC_IDS[$bdf]}" = "${P_IDS[$bdf]}" ]; then vram=${REC_MIB[$bdf]}
 	else return 0; fi
+	if [ "$(dword "$(key_last "$2" RMForceStaticBar1)")" != 1 ]; then
+		[ "$3" -lt $((vram + 512)) ] || return 0
+		SB_DONE+="$bdf "
+		W1="ForceP2P without RMForceStaticBar1=1, BAR1 $3 MiB, VRAM $vram MiB: the driver can report P2P while every copy loses its data"
+		if [ "$3" -lt "$vram" ]; then
+			W2="Blackwell's BAR1 P2P needs static BAR1, which needs BAR1 >= VRAM; leave ForceP2P off for this card (docs/driver-option.md)"
+		else
+			W2="Blackwell's BAR1 P2P needs static BAR1: add RMForceStaticBar1=1 and RMIncreaseRsvdMemorySizeMB to its keys=, then check the data (docs/driver-option.md)"
+		fi
+		return 0
+	fi
 	if [ "$3" -lt "$vram" ]; then
 		SB_DONE+="$bdf "
 		W1="RMForceStaticBar1=1 with BAR1 $3 MiB, VRAM $vram MiB: no driver version can initialize the card"
@@ -1468,6 +1568,22 @@ static_bar1_hint() { # BDF keys BAR1-MiB
 	SB_DONE+="$bdf "
 	W1="RMForceStaticBar1=1 with BAR1 $3 MiB, VRAM $vram MiB: $drv may fail to initialize the card"
 	W2="the static mapping starts at 512 MiB; add RMIncreaseRsvdMemorySizeMB to its keys= (docs/driver-option.md)"
+}
+# check only, with the driver running the card: the RMIncreaseRsvdMemorySizeMB that makes the static mapping fit,
+# from nvidia-smi's VRAM total and reserved memory and the card's BAR1 (tronx2100's formula, docs/driver-option.md).
+# A value already set is in the reserved memory nvidia-smi shows; what is missing comes on top of it.
+rsvd_note() { # BDF keys
+	local t r dv b d n v
+	IFS=', ' read -r t r dv < <( { "$NVSMI" -i "$1" --query-gpu=memory.total,memory.reserved,driver_version --format=csv,noheader,nounits 2>/dev/null || true; } | head -n 1)
+	[[ $t =~ ^[0-9]+$ && $r =~ ^[0-9]+$ ]] || return 0
+	b=$(bar1_after "$1") v=$(dword "$(key_last "$2" RMIncreaseRsvdMemorySizeMB)")
+	d=$(((t - r + 2) - (b - 512)))
+	n=$(((d + 9) / 2))
+	if [ "$d" -le -8 ]; then
+		echo "  note    static BAR1 fits on driver $dv $([ "$v" = 0 ] && echo "without RMIncreaseRsvdMemorySizeMB" || echo "with RMIncreaseRsvdMemorySizeMB=$v") (VRAM $t MiB, reserved $r MiB, BAR1 $b MiB)"
+	else
+		echo "  note    for static BAR1 on driver $dv: RMIncreaseRsvdMemorySizeMB=$((v + n)) (VRAM $t MiB, reserved $r MiB, BAR1 $b MiB; recompute after a driver change)"
+	fi
 }
 cmd_driver_option() {
 	local mode=print adopt=0 quiet=0 bdf line f d enl=() list=() content tmp stamp foreign=() g dv
@@ -1591,7 +1707,7 @@ cmd_driver_option() {
 		g+=$k
 		[ "$g" = "pci=$bdf;" ] || line+=$g
 		if [[ " ${SCOPE[*]} " == *" $bdf "* ]]; then
-			static_bar1_hint "$bdf" "${g#"pci=$bdf;"}" "$(bar1_after "$bdf")"
+			static_bar1_hint "$bdf" "$(global_keys)${g#"pci=$bdf;"}" "$(bar1_after "$bdf")"
 			[ -z "$W1" ] || hints+=("$bdf warning: $W1" "$bdf $W2")
 		fi
 	done

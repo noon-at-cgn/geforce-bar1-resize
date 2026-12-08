@@ -228,6 +228,10 @@ cat >"$BIN/nvidia-smi" <<'EOF'
 echo "$*" >>"$REBAR_FAKE/smi.calls"
 case "$*" in
 	*pci.bus_id,memory.total,driver_version*) [ -e "$REBAR_FAKE/smi" ] && exec cat "$REBAR_FAKE/smi" ;;
+	*memory.total,memory.reserved,driver_version*)
+		# -i BDF: that card's line of $REBAR_FAKE/smi-mem ("BDF, total, reserved, driver"), without the BDF
+		bdf=$(echo "$*" | sed -n 's/.*-i \([^ ]*\).*/\1/p')
+		[ -e "$REBAR_FAKE/smi-mem" ] && grep -q "^$bdf, " "$REBAR_FAKE/smi-mem" && { sed -n "s/^$bdf, //p" "$REBAR_FAKE/smi-mem"; exit 0; } ;;
 	*driver_version*) [ -e "$REBAR_FAKE/smi" ] && { sed -n '1s/.*, //p' "$REBAR_FAKE/smi"; exit 0; } ;;
 esac
 echo "nvidia-smi stand-in: no GPU" >&2
@@ -351,6 +355,7 @@ bridges() { # domain BDF...
 		mkdir -p "$d"
 		echo 0x060400 >"$d/class"; echo "(null)" >"$d/driver_override"
 		if [ "$n" = 1 ]; then echo 0x8086 >"$d/vendor"; echo 0x2f04 >"$d/device"; else echo 0x10b5 >"$d/vendor"; echo 0x9797 >"$d/device"; fi
+		# 17 lines as with CONFIG_PCI_IOV (PCI_NUM_RESOURCES); the prefetchable window is the second-to-last
 		{ for _ in $(seq 15); do printf '0x%016x 0x%016x 0x%016x\n' 0 0 0; done
 			printf '0x%016x 0x%016x 0x%016x\n' 0x38fea0000000 0x38ff31ffffff 0x0010220c 0 0 0; } >"$d/resource"
 	done
@@ -444,7 +449,7 @@ vram() { # BDF MIB [ids]: seed the VRAM record
 ids() { local d=$FAKE/sys/bus/pci/devices/$1 v; v="$(cat "$d/vendor"):$(cat "$d/device")/$(cat "$d/subsystem_vendor"):$(cat "$d/subsystem_device")"; echo "${v//0x/}"; }
 
 # --- runners -----------------------------------------------------------------------------------------------------
-GBR_ENV() { echo "GBR_ROOT=$ROOT GBR_STATE_DIR=$ROOT/etc/geforce-bar1-resize GBR_RUN_DIR=$CDIR/run GBR_MODPROBE_DIR=$ROOT/etc/modprobe.d GBR_NV_PROC=$FAKE/nv"; }
+GBR_ENV() { echo "GBR_ROOT=$ROOT GBR_STATE_DIR=$ROOT/etc/geforce-bar1-resize GBR_RUN_DIR=$CDIR/run GBR_MODPROBE_DIR=$ROOT/etc/modprobe.d GBR_NV_PROC=$FAKE/nv GBR_CMDLINE=$FAKE/cmdline"; }
 conf() { mkdir -p "$ROOT/etc" && printf '%s\n' "$@" >"$ROOT/etc/geforce-bar1-resize.conf"; }
 oldconf() { mkdir -p "$ROOT/etc" && printf '%s\n' "$@" >"$ROOT/etc/rebar-arm.conf"; }
 gbr() { # subcommand args...: $GBR_SCRIPT, else the installed copy if there is one; output in $CDIR/out (also $CDIR/arm.out)

@@ -968,3 +968,147 @@ c127() {
 	check "uninstall: the user's =0 goes too" absent "$ROOT/$OPTF"
 }
 run_case 127-driver-option-once "keys= RMForceStaticBar1=0 on a card with ours: written once; ours kept when keys= goes" c127
+
+# --- forced P2P without static BAR1 on GeForce Blackwell (docs/driver-option.md) ----------------------------------------
+FP_W1="ForceP2P without RMForceStaticBar1=1, BAR1 16384 MiB, VRAM 16311 MiB: the driver can report P2P while every copy loses its data$"
+FP_W2="Blackwell's BAR1 P2P needs static BAR1: add RMForceStaticBar1=1 and RMIncreaseRsvdMemorySizeMB to its keys=, then check the data \(docs/driver-option\.md\)$"
+c128() {
+	# ForceP2P on a 16 GB Blackwell card (BAR1 = VRAM) without RMForceStaticBar1=1: the driver offers P2P and the copies
+	# are lost, so a warning in plan, boot, check and driver-option, on every driver version. None with static BAR1 and
+	# RMIncreaseRsvdMemorySizeMB, with ForceP2P=0, or on a card that is not GeForce Blackwell. BAR1 below VRAM (a 32 GB
+	# card at 16 GiB): static BAR1 cannot work, leave ForceP2P off
+	sb16 $A; sb16 $B; sb16 $C
+	card $D layout=gb; vram $D 20480
+	card $E layout=gb id=10de:2b85 sub=10de:2b85 bar1=16384 rbbc=0007fc00; vram $E 32607
+	echo 620.70.06 >"$FAKE/nvidia-version"
+	conf 'declare -A CARD=(' "  [$A]=\"keys=ForceP2P=0x11;RMPcieP2PType=1;\"" \
+		"  [$B]=\"keys=ForceP2P=0x11;RMForceStaticBar1=1;RMIncreaseRsvdMemorySizeMB=24;\"" "  [$C]=\"keys=ForceP2P=0;\"" \
+		"  [$D]=\"keys=ForceP2P=0x11;\"" "  [$E]=\"keys=ForceP2P=0x11;\"" ')'
+	local w2e="Blackwell's BAR1 P2P needs static BAR1, which needs BAR1 >= VRAM; leave ForceP2P off for this card \(docs/driver-option\.md\)$"
+	boot --dry-run
+	check "plan: warning" has "$CDIR/out" "$A warning: $FP_W1"
+	check "plan: the fix" has "$CDIR/out" "$A $FP_W2"
+	check "plan: BAR1 < VRAM: leave ForceP2P off" has "$CDIR/out" "$E $w2e"
+	check "plan: BAR1 < VRAM: the numbers" has "$CDIR/out" "$E warning: ForceP2P without RMForceStaticBar1=1, BAR1 16384 MiB, VRAM 32607 MiB: "
+	check "plan: none with static BAR1 and the reserve, ForceP2P=0 or not Blackwell" eq "$(grep -cE "($B|$C|$D) warning: " "$CDIR/out")" 0
+	boot; check "boot rc 0" eq "$RC" 0
+	check "boot: two warnings, once each" eq "$(grep -c "$A warning: $FP_W1" "$CDIR/out")/$(grep -c ' warning: ' "$CDIR/out")" 1/2
+	check "boot: nothing written to the Blackwell card" eq "$(count $A writes)/$(count $A resizes)/$(bar_mib $A)" 0/0/16384
+	gbr check; check "check: warning" has "$CDIR/out" "^  warning $FP_W1"
+	check "check: the fix" has "$CDIR/out" "^  note    $FP_W2"
+	check "check: two cards warned" eq "$(grep -c '^  warning ' "$CDIR/out")" 2
+	gbr driver-option --write; check "write rc 0" eq "$RC" 0
+	check "write: the two warnings" eq "$(grep -cE "^($A|$E) warning: ForceP2P " "$CDIR/out")/$(grep -c 'warning: ' "$CDIR/out")" 2/2
+	check "write: the keys as given" opt_is "pci=$A;ForceP2P=0x11;RMPcieP2PType=1;pci=$B;ForceP2P=0x11;RMForceStaticBar1=1;RMIncreaseRsvdMemorySizeMB=24;pci=$C;ForceP2P=0;pci=$D;ForceP2P=0x11;pci=$E;ForceP2P=0x11;"
+	echo 580.105.08 >"$FAKE/nvidia-version"
+	boot --dry-run; check "driver 580: the same warning" has "$CDIR/out" "$A warning: $FP_W1"
+}
+run_case 128-forced-p2p-hint "ForceP2P without static BAR1 on a 16 GB Blackwell card: one warning in plan, boot, check, driver-option; none otherwise" c128
+
+c129() {
+	# the global NVreg_RegistryDwords counts for keys the card's own group does not set (the driver looks a key up in the
+	# card's keys first, then the global ones); the last such line wins, also across files
+	sb16 $A
+	echo 620.70.06 >"$FAKE/nvidia-version"
+	echo 'options nvidia NVreg_RegistryDwords="ForceP2P=0x11;RMPcieP2PType=1"' >"$ROOT/etc/modprobe.d/p2p.conf"
+	boot --dry-run; check "global ForceP2P: the forced-P2P warning" has "$CDIR/out" "$A warning: $FP_W1"
+	echo 'options nvidia NVreg_RegistryDwords="ForceP2P=0x11;RMForceStaticBar1=1;"' >"$ROOT/etc/modprobe.d/p2p.conf"
+	boot --dry-run; check "global static BAR1 too: the static BAR1 warning instead" has "$CDIR/out" "$A warning: $SB_W1 620\.70\.06 may fail"
+	check "  and not the forced-P2P one" hasnt "$CDIR/out" "$A warning: ForceP2P"
+	gbr check; check "check: the static BAR1 warning" has "$CDIR/out" "^  warning $SB_W1 620\.70\.06 may fail"
+	conf 'declare -A CARD=(' "  [$A]=\"keys=RMForceStaticBar1=0;\"" ')'
+	boot --dry-run; check "the card's =0 wins over the global =1: forced-P2P warning" has "$CDIR/out" "$A warning: $FP_W1"
+	gbr driver-option --print; check "driver-option: the same" has "$CDIR/out" "^$A warning: $FP_W1"
+	conf ""
+	echo 'options nvidia NVreg_RegistryDwords="ForceP2P=0x11"' >"$ROOT/etc/modprobe.d/10-a.conf"
+	echo 'options nvidia NVreg_RegistryDwords="RMPcieP2PType=1"' >"$ROOT/etc/modprobe.d/p2p.conf"
+	boot --dry-run; check "a later file's line replaces the earlier one: no warning" hasnt "$CDIR/out" "$A warning: "
+	echo 'options nvidia NVreg_RegistryDwordsPerDevice="pci=0000:99:00.0;ForceP2P=0x11;"' >"$ROOT/etc/modprobe.d/p2p.conf"
+	boot --dry-run; check "a per-device line is no global line" has "$CDIR/out" "$A warning: $FP_W1"
+}
+run_case 129-global-keys "the global NVreg_RegistryDwords counts for both hints; the card's own keys win; the last line wins" c129
+
+c130() {
+	# a failed disarm leaves the card armed at its stock BAR1, which no driver may get (docs/hardware.md): held after
+	# back_off (here: the capability did not widen), and in the layout phase it keeps its hold while the others go
+	card $A latch=1; vram $A 20480; touch "$FAKE/cfg/$A/no-widen"
+	conf "CARDS=\"$A\""; boot; check "rc 0" eq "$RC" 0
+	check "back_off: disarm failed" has "$CDIR/out" "$A capability did not widen to 32768 MiB \(before 00001c00, after 00001c00\), and disarm failed \("
+	check "back_off: held" eq "$(ovr $A)" geforce-bar1-hold
+	check "back_off: log" has "$CDIR/out" "$A armed at its stock BAR1 \(disarm failed\): driver_override geforce-bar1-hold set, reboot required$"
+	card $S1 under="$U1" fail=nospc latch=1; card $S2 under="$U2" fail=nospc; vram $S1 20480; vram $S2 20480
+	conf LAYOUT=auto "CARDS=\"$S1 $S2\""; echo nospace >"$FAKE/layout-mode"; boot
+	check "layout: disarm failed" has "$CDIR/out" "$S1 layout did not resize BAR1 and disarm failed \("
+	check "layout: its hold stays" has "$CDIR/out" "$S1 armed at its stock BAR1 \(disarm failed\): its driver hold stays, reboot required$"
+	check "layout: held, the other released" eq "$(ovr $S1)/$(ovr $S2)" "geforce-bar1-hold/"
+	check "layout: hold kept logged" has "$CDIR/out" "driver hold kept on .*${S1#0000:}"
+	back_stock $S2
+}
+run_case 130-disarm-failed-held "a failed disarm: the card is held (back_off, the last resize branch, the layout phase), the others released" c130
+
+c131() {
+	# check: the root port's prefetchable window also on a kernel without CONFIG_PCI_IOV (11 resource lines, the window
+	# second-to-last); the driver line for an armed card already at its target (route none, RMForceStaticBar1=0 as on
+	# the 0x610 route); --report's VRAM from the record when the size comes from the config
+	card $A under=0000:00:01.0; vram $A 20480
+	local rp=$FAKE/sys/devices/pci0000:00/0000:00:01.0
+	{ for _ in $(seq 9); do printf '0x%016x 0x%016x 0x%016x\n' 0 0 0; done
+		printf '0x%016x 0x%016x 0x%016x\n' 0x38fea0000000 0x38ff31ffffff 0x0010220c 0 0 0; } >"$rp/resource"
+	check "the fake root port has 11 resource lines" eq "$(wc -l <"$rp/resource")" 11
+	GBR_CONF=/nonexistent gbr check $A
+	check "no IOV: the window found" has "$CDIR/out" "^  path    0000:00:01.0 8086:2f04 root port, prefetchable window 0x000038fea0000000\.\.0x000038ff31ffffff \(2336 MiB, 64-bit\)$"
+	card $B bar1=32768 r610=00001c81 rbbc=000ffc00; vram $B 20480
+	GBR_CONF=/nonexistent gbr check $B
+	check "armed at its target: plan none" has "$CDIR/out" "^  PLAN    none: "
+	check "  the driver line of the 0x610 route" has "$CDIR/out" "^  driver  RMForceStaticBar1=0 \(0x610 route; docs/driver-option\.md\)$"
+	card $C; vram $C 20480
+	conf 'SIZE=32G'
+	gbr check --report $C
+	check "--report, size from the config: VRAM from the record" has "$CDIR/out" "^\| .* \| 10de:2206/10de:146d \| .* \| 20480 MiB \| 0x610 \| 9 \| "
+}
+run_case 131-check-display "check: the window without CONFIG_PCI_IOV, the driver line of an armed card at its target, --report's VRAM" c131
+
+c132() {
+	# check lists the bound functions below the root port only where the layout module would need them: a card behind a
+	# switch that still needs a resize, with LAYOUT not off
+	card $S1 under="$U1" fail=nospc audio=bound; vram $S1 20480
+	local aud=${S1%.0}.1
+	conf LAYOUT=off; gbr check $S1
+	check "LAYOUT=off: no bound lines" hasnt "$CDIR/out" "^  bound "
+	conf LAYOUT=auto; gbr check $S1
+	check "LAYOUT=auto, behind a switch, needs a resize: the bound audio function" has "$CDIR/out" "^  bound   $aud to "
+	card $A audio=bound; vram $A 20480
+	conf LAYOUT=auto; gbr check $A
+	check "no switch: no bound lines" hasnt "$CDIR/out" "^  bound "
+}
+run_case 132-check-bound-lines "check: bound functions listed only for a card the layout module would handle" c132
+
+c133() {
+	# nvidia.NVreg_RegistryDwords and ...PerDevice on the kernel command line replace the option files' values (modprobe
+	# passes them last); check computes RMIncreaseRsvdMemorySizeMB from nvidia-smi when the driver runs the card
+	sb16 $A
+	echo 620.70.06 >"$FAKE/nvidia-version"
+	echo 'BOOT_IMAGE=/vmlinuz root=UUID=x ro quiet nvidia.NVreg_RegistryDwords="ForceP2P=0x11;RMPcieP2PType=1" splash' >"$FAKE/cmdline"
+	boot --dry-run; check "command line global ForceP2P: the forced-P2P warning" has "$CDIR/out" "$A warning: $FP_W1"
+	echo 'options nvidia NVreg_RegistryDwords="ForceP2P=0x11;RMForceStaticBar1=1;"' >"$ROOT/etc/modprobe.d/p2p.conf"
+	boot --dry-run; check "the command line replaces the option file's global keys (no static BAR1)" has "$CDIR/out" "$A warning: $FP_W1"
+	echo 'quiet nvidia.NVreg_RegistryDwords=ForceP2P=0x11;RMForceStaticBar1=1' >"$FAKE/cmdline"
+	boot --dry-run; check "unquoted on the command line, static BAR1 forced: the static BAR1 warning" has "$CDIR/out" "$A warning: $SB_W1 620\.70\.06 may fail"
+	echo "quiet nvidia.NVreg_RegistryDwordsPerDevice=pci=$A;RMForceStaticBar1=0;" >"$FAKE/cmdline"
+	echo "options nvidia NVreg_RegistryDwords=\"ForceP2P=0x11;\" NVreg_RegistryDwordsPerDevice=\"pci=$A;RMForceStaticBar1=1;\"" >"$ROOT/etc/modprobe.d/p2p.conf"
+	boot --dry-run; check "the command line's per-device =0 replaces the file's =1: forced-P2P warning" has "$CDIR/out" "$A warning: $FP_W1"
+	: >"$FAKE/cmdline"
+	boot --dry-run; check "without it, the file's per-device =1: static BAR1 warning" has "$CDIR/out" "$A warning: $SB_W1 620\.70\.06 may fail"
+	rm "$ROOT/etc/modprobe.d/p2p.conf"
+	# the reserve, tronx2100's numbers: 620.70.06 reserves 405 MiB of 16311 (36 MiB short: 22); 580.178.04 467 (fits)
+	conf 'declare -A CARD=(' "  [$A]=\"keys=ForceP2P=0x11;\"" ')'
+	echo "$A, 16311, 405, 620.70.06" >"$FAKE/smi-mem"
+	gbr check $A; check "check: the forced-P2P warning" has "$CDIR/out" "^  warning $FP_W1"
+	check "check: the reserve for 620" has "$CDIR/out" "^  note    for static BAR1 on driver 620\.70\.06: RMIncreaseRsvdMemorySizeMB=22 \(VRAM 16311 MiB, reserved 405 MiB, BAR1 16384 MiB; recompute after a driver change\)$"
+	echo "$A, 16311, 467, 580.178.04" >"$FAKE/smi-mem"
+	gbr check $A; check "check: fits on 580" has "$CDIR/out" "^  note    static BAR1 fits on driver 580\.178\.04 without RMIncreaseRsvdMemorySizeMB \(VRAM 16311 MiB, reserved 467 MiB, BAR1 16384 MiB\)$"
+	rm "$FAKE/smi-mem"
+	gbr check $A; check "check: no nvidia-smi answer, no note" hasnt "$CDIR/out" "RMIncreaseRsvdMemorySizeMB=[0-9]+ \(VRAM"
+	boot --dry-run; check "boot: never the reserve note (no nvidia-smi at boot)" hasnt "$CDIR/out" "reserved [0-9]+ MiB"
+}
+run_case 133-cmdline-reserve "kernel command line keys replace the option files'; check computes RMIncreaseRsvdMemorySizeMB" c133

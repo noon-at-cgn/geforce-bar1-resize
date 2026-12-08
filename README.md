@@ -19,6 +19,10 @@ failure, instability, downtime or voided warranty that results from using it.
 | | Cards | Result |
 |---|---|---|
 | Verified | RTX 3080 20GB (memory-modded), `10de:2206` subsystem `10de:146d` | 32 GiB BAR1 via `0x610`, two cards on CPU root ports, display card included, warm and cold boots; on driver 615.71.09 and on the NVIDIA vGPU-KVM host driver 580.159.01 with SR-IOV VFs |
+| Verified | GTX 1650 4GB (TU106), `10de:1f0a` subsystem `1462:8121` | 4 GiB BAR1 via `0x610` on driver 620.70.06, the console card, warm and cold boots ([#5](https://github.com/noon-at-cgn/geforce-bar1-resize/issues/5)): the first Turing card |
+| Verified | RTX 3080 12GB (Zotac), `10de:220a` subsystem `19da:b612` | 16 GiB BAR1 from 256 MB with Resizable BAR off in the BIOS, both by the plain resize and through `0x610`, behind a B550 chipset, the console card, driver 580.178.04 |
+| Verified | RTX 4080 SUPER (Zotac), `10de:2702` subsystem `19da:4702` | 16 GiB BAR1 from 256 MB with Resizable BAR off in the BIOS, by the plain resize at boot, a CPU root port, the console card, open driver 615.71.09: the first Ada card. `0x610` also takes on it, by hand: 16, 32 and 64 GiB ([docs/hardware.md](docs/hardware.md#ada-0x610-on-an-rtx-4080-super-ad103)) |
+| Reported | RTX 3090 (Gigabyte), `10de:2204` subsystem `1458:403b`; RTX 3080 20GB behind PCIe switches | 32 GiB BAR1 via `0x610` and the layout module on ten cards behind two PLX switches ([#3](https://github.com/noon-at-cgn/geforce-bar1-resize/issues/3)) |
 | Untested | every other Turing-or-later GeForce card | enlarged automatically: resized where the card already lists the size, through `0x610` once the structural checks pass, otherwise to the largest size it lists; every write verified and undone on failure; the log marks the card `(untested)` |
 
 Reports and their outcomes: [docs/hardware.md](docs/hardware.md). On the verified NVIDIA vGPU host with SR-IOV virtual
@@ -109,7 +113,7 @@ template, including its output. Owners of a memory-modded RTX 4090 / 4090D 48GB:
 ## GPU-to-GPU P2P
 
 With BAR1 enlarged and `RMForceStaticBar1=0` in place, cards can copy directly to each other with the patched NVIDIA
-open kernel modules in [geforce-dynbar1-p2p](https://github.com/noon-at-cgn/geforce-dynbar1-p2p) (verified on RTX
+open kernel modules in [geforce-dynbar1-p2p](https://github.com/Cinderella-Man/geforce-dynbar1-p2p) (verified on RTX
 3080 20GB pairs).
 
 ## Credits
